@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Puck Board</title>
+<style>
+:root{--bg:#0f1720;--panel:#17222e;--btn:#243444;--ink:#e8eef4;--mute:#8da2b5;--acc:#1d9bf0;--red:#e63946;--ok:#2ec27e}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;padding-top:max(8px,env(safe-area-inset-top));padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));background:var(--panel)}
+header h1{font-size:17px;margin:0 10px 0 0;font-weight:700;letter-spacing:.2px}
+.sp{flex:1}
+button,select,input{font:inherit;color:var(--ink)}
+button{background:var(--btn);border:0;border-radius:10px;padding:9px 14px;min-height:44px;cursor:pointer;touch-action:manipulation}
+button.on,button.primary{background:var(--acc);color:#fff}
+button.primary{font-weight:600}
+button:focus-visible{outline:3px solid #9fd3ff;outline-offset:2px}
+main{flex:1;position:relative;touch-action:none}
+.view{position:absolute;inset:0;display:none}
+.view.on{display:block}
+.view canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.bar{position:absolute;left:0;right:0;bottom:0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;padding-bottom:max(10px,env(safe-area-inset-bottom));background:linear-gradient(rgba(15,23,32,0),rgba(15,23,32,.92) 35%)}
+.hint{position:absolute;top:10px;left:12px;right:12px;max-width:760px;background:rgba(15,23,32,.88);padding:10px 14px;border-radius:12px;font-size:15px;pointer-events:none}
+.hint b{color:#fff}
+.view canvas#pip{inset:auto;left:12px;top:6px;width:136px;height:76px;border-radius:8px;border:2px solid var(--btn);background:#000}
+#dbgInfo{position:absolute;left:12px;top:10px;margin:0;background:rgba(15,23,32,.85);padding:10px 12px;border-radius:10px;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre;pointer-events:none}
+.overlay{position:fixed;inset:0;background:rgba(8,12,18,.94);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px;overflow:auto}
+.overlay[hidden]{display:none}
+.card{background:var(--panel);border-radius:16px;padding:24px;max-width:560px;width:100%}
+.card h2{margin:0 0 8px;font-size:24px}
+.card p{margin:8px 0;color:#c6d3df}
+.warn{background:#3a2412;color:#ffd8a8;border-radius:10px;padding:10px 12px;font-size:15px}
+.err{background:#3b1518;color:#ffc9c9;border-radius:10px;padding:10px 12px;font-size:15px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:10px 12px;align-items:center;margin-top:12px}
+.grid label{color:#c6d3df;font-size:15px}
+.grid input,.grid select{background:#0f1720;border:1px solid #2c3e50;border-radius:8px;padding:8px;min-height:44px;font-size:16px;width:100%}
+.small{font-size:13px;color:var(--mute)}
+</style>
+</head>
+<body>
+<header id="hdr">
+  <h1>Puck Board</h1>
+  <div class="tabs" style="display:flex;gap:4px">
+    <button data-v="cal">Kalibrieren</button>
+    <button data-v="game" class="on">Spiel</button>
+    <button data-v="dbg">Debug</button>
+  </div>
+  <span class="sp"></span>
+  <button id="bSim">Touch-Puck: aus</button>
+  <button id="bSet">Einstellungen</button>
+  <button id="bFull">Vollbild</button>
+</header>
+
+<main>
+  <section class="view" id="v-cal">
+    <canvas id="cal"></canvas>
+    <div class="hint" id="calHint"></div>
+    <div class="bar">
+      <button id="bReset">Ecken neu setzen</button>
+      <button id="bLearn1">Hintergrund neu lernen</button>
+      <span class="sp"></span>
+      <button class="primary" id="bToGame">Zum Spiel</button>
+    </div>
+  </section>
+
+  <section class="view on" id="v-game">
+    <canvas id="board"></canvas>
+    <canvas id="pip"></canvas>
+    <div class="bar">
+      <button class="primary" id="bRound">Runde starten</button>
+      <button id="bEndless">Endlos</button>
+      <button id="bStop">Stopp</button>
+      <span class="sp"></span>
+      <button id="bLearn2">Hintergrund neu lernen</button>
+      <button id="bPip">Kamerabild</button>
+    </div>
+  </section>
+
+  <section class="view" id="v-dbg">
+    <canvas id="dbg"></canvas>
+    <pre id="dbgInfo"></pre>
+    <div class="bar">
+      <button id="bMask" class="on">Maske</button>
+      <button id="bLearn3">Hintergrund neu lernen</button>
+      <span class="sp"></span>
+      <span class="small">Grün = Puck, Orange = verworfen (Grund steht daneben)</span>
+    </div>
+  </section>
+</main>
+
+<div class="overlay" id="start">
+  <div class="card">
+    <h2>Puck Board</h2>
+    <p>Projizierte oder angezeigte Punkte mit dem Puck treffen. Die Kamera erkennt den schwarzen Puck auf dem hellen Board.</p>
+    <div id="secWarn" class="warn" hidden>Diese Seite läuft nicht über HTTPS. Safari erlaubt die Kamera dann nicht. Du kannst trotzdem mit dem Touch-Puck testen.</div>
+    <div id="camErr" class="err" hidden></div>
+    <div class="row">
+      <button class="primary" id="bCam">Kamera starten</button>
+      <button id="bNoCam">Ohne Kamera testen</button>
+    </div>
+    <p class="small">Tipp: Board leer räumen, bevor die Kamera startet. Die Seite lernt zuerst den leeren Hintergrund.</p>
+  </div>
+</div>
+
+<div class="overlay" id="settings" hidden>
+  <div class="card">
+    <h2>Einstellungen</h2>
+    <div class="grid">
+      <label for="sW">Board-Breite (cm)</label><input id="sW" type="number" inputmode="decimal" min="30" max="400">
+      <label for="sH">Board-Tiefe (cm)</label><input id="sH" type="number" inputmode="decimal" min="30" max="400">
+      <label for="sR">Zielradius (cm)</label><input id="sR" type="number" inputmode="decimal" min="2" max="30" step="0.5">
+      <label for="sRound">Rundenlänge (s)</label><input id="sRound" type="number" inputmode="numeric" min="10" max="600">
+      <label for="sSens">Empfindlichkeit: Puck muss dunkler sein als Hintergrund × Wert (0.3 streng, 0.85 locker)</label><input id="sSens" type="number" inputmode="decimal" min="0.2" max="0.95" step="0.05">
+      <label for="sMin">Puck-Grösse min (cm)</label><input id="sMin" type="number" inputmode="decimal" min="1" max="30" step="0.5">
+      <label for="sMax">Puck-Grösse max (cm)</label><input id="sMax" type="number" inputmode="decimal" min="2" max="40" step="0.5">
+      <label for="sInset">Rand ignorieren (cm)</label><input id="sInset" type="number" inputmode="decimal" min="0" max="20" step="0.5">
+      <label for="sProc">Analyse-Auflösung (Breite px)</label>
+      <select id="sProc"><option>240</option><option>320</option><option>400</option><option>480</option><option>640</option></select>
+      <label for="sCam">Kamera</label>
+      <select id="sCam"><option value="user">Frontkamera</option><option value="environment">Rückkamera</option></select>
+    </div>
+    <div class="row">
+      <button class="primary" id="bSave">Speichern</button>
+      <button id="bCancel">Abbrechen</button>
+      <span class="sp"></span>
+      <button id="bDefaults">Standardwerte</button>
+    </div>
+  </div>
+</div>
+
+<video id="video" playsinline muted autoplay style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script>
+(() => {
+'use strict';
+const $ = s => document.querySelector(s);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('pb.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('pb.' + k, JSON.stringify(v)); } catch (e) {} }
+};
+const DEF = { boardW: 120, boardH: 80, targetR: 7, puckD: 7.6, sens: 0.6, minD: 4, maxD: 15, inset: 2, procW: 400, cam: 'user', roundSec: 60, pip: true };
+const S = Object.assign({}, DEF, store.get('settings', {}));
+let corners = store.get('corners', null);       // 4 x [nx, ny], normalized video coords
+let calPts = corners ? corners.map(p => p.slice()) : [];
+const video = $('#video');
+let stream = null, camOn = false, sim = false, audio = null, view = 'game', showMask = true, wake = null;
+
+// ---------- Math ----------
+function solve(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  const h = solve(A, b);
+  if (!h) return null;
+  h.push(1);
+  return h;
+}
+function applyH(h, x, y) {
+  const w = h[6] * x + h[7] * y + h[8];
+  return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w];
+}
+function segDist2(a, b, c) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+  let t = L ? ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / L : 0;
+  t = Math.max(0, Math.min(1, t));
+  const x = a[0] + t * dx - c[0], y = a[1] + t * dy - c[1];
+  return x * x + y * y;
+}
+
+// ---------- Bildverarbeitung ----------
+const P = { ready: false, w: 0, h: 0, cv: null, ctx: null, H: null, Hinv: null, bx: null, by: null, idx: null,
+  lum: null, bg: null, fg: null, lab: null, stack: null, learn: 0, bgN: 0, bgMean: 1, mean: 0, gain: 1,
+  blobs: [], ms: 0, fps: 0, frames: 0, fpsT: 0, mcv: null, mimg: null };
+
+function setupProc() {
+  P.ready = false;
+  if (!corners || !video.videoWidth) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  P.w = +S.procW; P.h = Math.round(P.w * vh / vw);
+  P.cv = P.cv || document.createElement('canvas');
+  P.cv.width = P.w; P.cv.height = P.h;
+  P.ctx = P.cv.getContext('2d', { willReadFrequently: true });
+  const BW = S.boardW, BH = S.boardH, dst = [[0, 0], [BW, 0], [BW, BH], [0, BH]];
+  P.H = homography(corners, dst);
+  P.Hinv = homography(dst, corners);
+  if (!P.H || !P.Hinv) return;
+  const cx = corners.reduce((s, p) => s + p[0], 0) / 4, cy = corners.reduce((s, p) => s + p[1], 0) / 4;
+  const sgn = Math.sign(P.H[6] * cx + P.H[7] * cy + P.H[8]);
+  const n = P.w * P.h, h = P.H, ids = [];
+  P.bx = new Float32Array(n); P.by = new Float32Array(n);
+  for (let y = 0; y < P.h; y++) for (let x = 0; x < P.w; x++) {
+    const i = y * P.w + x, nx = (x + .5) / P.w, ny = (y + .5) / P.h;
+    const w = h[6] * nx + h[7] * ny + h[8];
+    const bx = (h[0] * nx + h[1] * ny + h[2]) / w, by = (h[3] * nx + h[4] * ny + h[5]) / w;
+    P.bx[i] = bx; P.by[i] = by;
+    if (w * sgn > 0 && bx >= S.inset && bx <= BW - S.inset && by >= S.inset && by <= BH - S.inset) ids.push(i);
+  }
+  P.idx = Int32Array.from(ids);
+  P.lum = new Float32Array(n); P.bg = new Float32Array(n); P.fg = new Uint8Array(n);
+  P.lab = new Int32Array(n); P.stack = new Int32Array(n);
+  P.mcv = P.mcv || document.createElement('canvas');
+  P.mcv.width = P.w; P.mcv.height = P.h;
+  P.mimg = new ImageData(P.w, P.h);
+  P.blobs = [];
+  P.ready = P.idx.length > 50;
+  learnBackground();
+}
+function learnBackground() { if (!P.bg) return; P.bg.fill(0); P.bgN = 0; P.learn = 15; }
+
+function processFrame(t) {
+  if (!P.ready || video.readyState < 2) return;
+  const t0 = performance.now();
+  P.ctx.drawImage(video, 0, 0, P.w, P.h);
+  const d = P.ctx.getImageData(0, 0, P.w, P.h).data;
+  const { idx, lum, bg, fg, lab } = P, n = idx.length;
+  let sum = 0;
+  for (let k = 0; k < n; k++) {
+    const i = idx[k], j = i << 2;
+    const y = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+    lum[i] = y; sum += y;
+  }
+  const mean = sum / n; P.mean = mean;
+  if (P.learn > 0) {                       // leeren Hintergrund lernen
+    for (let k = 0; k < n; k++) { const i = idx[k]; bg[i] += lum[i]; fg[i] = 0; }
+    P.bgN++; P.learn--;
+    if (P.learn === 0) {
+      let s = 0;
+      for (let k = 0; k < n; k++) { const i = idx[k]; bg[i] /= P.bgN; s += bg[i]; }
+      P.bgMean = s / n || 1;
+    }
+    P.blobs = []; track(null, t); P.ms = performance.now() - t0;
+    return;
+  }
+  // Belichtungsautomatik ausgleichen: globaler Faktor
+  const gain = Math.min(2, Math.max(.5, mean / P.bgMean)); P.gain = gain;
+  const th = S.sens; let bs = 0;
+  for (let k = 0; k < n; k++) {
+    const i = idx[k], f = lum[i] < bg[i] * gain * th;
+    fg[i] = f ? 1 : 0;
+    bg[i] += (lum[i] / gain - bg[i]) * (f ? .002 : .03);   // Hintergrund langsam nachführen
+    bs += bg[i]; lab[i] = 0;
+  }
+  P.bgMean = bs / n || 1;
+
+  // Zusammenhängende dunkle Flecken (Blobs) finden
+  const W = P.w, Hh = P.h, st = P.stack, blobs = [];
+  let L = 0;
+  for (let k = 0; k < n && L < 300; k++) {
+    const s0 = idx[k];
+    if (!fg[s0] || lab[s0]) continue;
+    L++;
+    let sp = 0; st[sp++] = s0; lab[s0] = L;
+    let c = 0, sx = 0, sy = 0, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, px0 = 1e9, px1 = -1, py0 = 1e9, py1 = -1;
+    while (sp) {
+      const i = st[--sp], bx = P.bx[i], by = P.by[i], px = i % W, py = (i / W) | 0;
+      c++; sx += bx; sy += by;
+      if (bx < x0) x0 = bx; if (bx > x1) x1 = bx; if (by < y0) y0 = by; if (by > y1) y1 = by;
+      if (px < px0) px0 = px; if (px > px1) px1 = px; if (py < py0) py0 = py; if (py > py1) py1 = py;
+      let j;
+      if (px > 0 && fg[j = i - 1] && !lab[j]) { lab[j] = L; st[sp++] = j; }
+      if (px < W - 1 && fg[j = i + 1] && !lab[j]) { lab[j] = L; st[sp++] = j; }
+      if (py > 0 && fg[j = i - W] && !lab[j]) { lab[j] = L; st[sp++] = j; }
+      if (py < Hh - 1 && fg[j = i + W] && !lab[j]) { lab[j] = L; st[sp++] = j; }
+    }
+    if (c < 3) continue;
+    const pxs = px0 + ((px1 - px0) >> 1), pys = py0 + ((py1 - py0) >> 1), ic = pys * W + pxs;
+    const jx = pxs < W - 1 ? ic + 1 : ic - 1, jy = pys < Hh - 1 ? ic + W : ic - W;
+    const ps = (Math.hypot(P.bx[jx] - P.bx[ic], P.by[jx] - P.by[ic]) + Math.hypot(P.bx[jy] - P.bx[ic], P.by[jy] - P.by[ic])) / 2;
+    const dw = x1 - x0 + ps, dh = y1 - y0 + ps;
+    const b = { c, x: sx / c, y: sy / c, px0, px1, py0, py1 };
+    b.size = Math.max(dw, dh);
+    b.asp = Math.max(dw, dh) / Math.max(.1, Math.min(dw, dh));
+    b.fill = c / ((px1 - px0 + 1) * (py1 - py0 + 1));
+    b.why = c < 4 ? 'klein' : b.size < S.minD ? 'klein' : b.size > S.maxD ? 'gross' : b.asp > 2.3 ? 'länglich' : b.fill < .4 ? 'löchrig' : '';
+    b.ok = !b.why;
+    blobs.push(b);
+  }
+
+  // Kandidat wählen: nahe an der Vorhersage, sonst passend zur Puckgrösse
+  const recent = T.p && t - T.lastMeas < 250, pred = recent ? predict(t) : null;
+  let best = null, bd = 1e9;
+  for (const b of blobs) {
+    if (!b.ok) continue;
+    const dd = pred ? Math.hypot(b.x - pred[0], b.y - pred[1]) : Math.abs(b.size - S.puckD);
+    if (dd < bd) { bd = dd; best = b; }
+  }
+  if (best && pred) {
+    const gate = 25 + Math.hypot(T.v[0], T.v[1]) * (t - T.t) / 1000 * 2;
+    if (bd > gate) best = null;
+  }
+  if (best) best.sel = true;
+  P.blobs = blobs;
+  track(best ? [best.x, best.y] : null, t);
+  P.ms = performance.now() - t0;
+}
+
+// ---------- Tracker (Alpha-Beta-Filter) ----------
+const T = { p: null, v: [0, 0], t: 0, lastMeas: 0, trail: [] };
+const ALPHA = .85, BETA = .3, VMAX = 800;
+function predict(t) {
+  const dt = (t - T.t) / 1000;
+  return [T.p[0] + T.v[0] * dt, T.p[1] + T.v[1] * dt];
+}
+function track(m, t) {
+  if (m) {
+    if (!T.p || t - T.lastMeas > 250) { T.p = m.slice(); T.v = [0, 0]; G.last = null; }
+    else {
+      const dt = Math.max(.001, (t - T.t) / 1000), pr = predict(t);
+      const rx = m[0] - pr[0], ry = m[1] - pr[1];
+      T.p = [pr[0] + ALPHA * rx, pr[1] + ALPHA * ry];
+      T.v = [T.v[0] + BETA * rx / dt, T.v[1] + BETA * ry / dt];
+      const sp = Math.hypot(T.v[0], T.v[1]);
+      if (sp > VMAX) { T.v[0] *= VMAX / sp; T.v[1] *= VMAX / sp; }
+    }
+    T.t = t; T.lastMeas = t;
+    T.trail.push({ x: T.p[0], y: T.p[1], t });
+    onPuck(T.p, t);
+  } else if (T.p && t - T.lastMeas > 250) {
+    T.p = null; T.v = [0, 0]; G.last = null;
+  }
+  while (T.trail.length && t - T.trail[0].t > 350) T.trail.shift();
+}
+
+// ---------- Spiel ----------
+const COLORS = ['#e63946', '#1d9bf0', '#f59f00', '#2ec27e', '#d6336c'];
+const G = { mode: 'idle', score: 0, t0: 0, tEnd: 0, target: null, next: null, shown: 0, times: [], best: store.get('best', 0), fx: [], last: null, ci: 0, result: '' };
+function rndTarget(avoid) {
+  const m = Math.min(S.targetR + 4, S.boardW / 2 - 1, S.boardH / 2 - 1);
+  const minDist = Math.min(Math.max(30, S.targetR * 3), Math.min(S.boardW, S.boardH) * .6);
+  let x = S.boardW / 2, y = S.boardH / 2;
+  for (let k = 0; k < 50; k++) {
+    x = m + Math.random() * (S.boardW - 2 * m); y = m + Math.random() * (S.boardH - 2 * m);
+    if (!avoid || Math.hypot(x - avoid[0], y - avoid[1]) > minDist) break;
+  }
+  return { x, y, c: COLORS[(G.ci++) % COLORS.length] };
+}
+function startGame(mode) {
+  const now = performance.now();
+  Object.assign(G, { mode, score: 0, t0: now, tEnd: mode === 'round' ? now + S.roundSec * 1000 : 0, times: [], fx: [], last: null, result: '' });
+  G.target = rndTarget(T.p);
+  G.next = rndTarget([G.target.x, G.target.y]);
+  G.shown = now;
+  beep(520, .12);
+}
+function stopGame(done) {
+  if (G.mode === 'idle') return;
+  if (done) {
+    const avg = G.times.length ? G.times.reduce((a, b) => a + b, 0) / G.times.length / 1000 : 0;
+    G.result = G.score + ' Treffer' + (G.times.length ? ' · Ø ' + avg.toFixed(2) + ' s pro Ziel' : '');
+    if (G.mode === 'round' && G.score > G.best) { G.best = G.score; store.set('best', G.best); G.result += ' · neuer Rekord!'; }
+    beep(330, .35);
+  }
+  G.mode = 'idle'; G.target = G.next = null;
+}
+function onPuck(p, t) {
+  if (G.mode !== 'idle' && G.target) {
+    const a = G.last || p;
+    if (segDist2(a, p, [G.target.x, G.target.y]) <= S.targetR * S.targetR) {
+      G.score++; G.times.push(t - G.shown);
+      G.fx.push({ x: G.target.x, y: G.target.y, c: G.target.c, t });
+      G.target = G.next; G.next = rndTarget([G.target.x, G.target.y]); G.shown = t;
+      beep(880, .08);
+    }
+  }
+  G.last = p.slice();
+}
+
+// ---------- Ton ----------
+function beep(f, d) {
+  if (!audio) return;
+  try {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.001, t + d);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + d + .02);
+  } catch (e) {}
+}
+
+// ---------- Zeichnen ----------
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  return dpr;
+}
+function videoRect(W, H, top = 0, bottom = 0) {
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9, ah = H - top - bottom;
+  const s = Math.min(W / vw, ah / vh), w = vw * s, h = vh * s;
+  return { x: (W - w) / 2, y: top + (ah - h) / 2, w, h };
+}
+let BV = null;  // Board-Ansicht, für Touch-Puck
+function drawGame(now) {
+  const cv = $('#board'), g = cv.getContext('2d'), dpr = fit(cv), W = cv.width, H = cv.height;
+  g.fillStyle = '#0f1720'; g.fillRect(0, 0, W, H);
+  const top = 96 * dpr, bot = 74 * dpr, pad = 14 * dpr;
+  const sc = Math.min((W - 2 * pad) / S.boardW, (H - top - bot) / S.boardH);
+  const bw = S.boardW * sc, bh = S.boardH * sc, ox = (W - bw) / 2, oy = top + (H - top - bot - bh) / 2;
+  BV = { ox, oy, sc, dpr };
+  const X = x => ox + x * sc, Y = y => oy + y * sc;
+
+  // Board
+  g.fillStyle = '#f3f7fb'; g.beginPath(); g.roundRect(ox, oy, bw, bh, 10 * dpr); g.fill();
+  g.strokeStyle = '#dbe4ec'; g.lineWidth = 1 * dpr; g.beginPath();
+  for (let x = 10; x < S.boardW; x += 10) { g.moveTo(X(x), oy); g.lineTo(X(x), oy + bh); }
+  for (let y = 10; y < S.boardH; y += 10) { g.moveTo(ox, Y(y)); g.lineTo(ox + bw, Y(y)); }
+  g.stroke();
+  g.fillStyle = '#9fb0bf'; g.font = `${12 * dpr}px -apple-system,sans-serif`; g.textAlign = 'center';
+  g.fillText('hinten (Kameraseite)', ox + bw / 2, oy - 6 * dpr);
+  g.fillText('vorne (Spieler)', ox + bw / 2, oy + bh + 16 * dpr);
+
+  // Ziele
+  if (G.next) {
+    g.setLineDash([6 * dpr, 6 * dpr]); g.strokeStyle = G.next.c; g.globalAlpha = .45; g.lineWidth = 3 * dpr;
+    g.beginPath(); g.arc(X(G.next.x), Y(G.next.y), S.targetR * sc, 0, 7); g.stroke();
+    g.setLineDash([]); g.globalAlpha = 1;
+  }
+  if (G.target) {
+    const r = S.targetR * sc, pulse = 1 + .12 * Math.sin(now / 140);
+    g.fillStyle = G.target.c; g.beginPath(); g.arc(X(G.target.x), Y(G.target.y), r, 0, 7); g.fill();
+    g.strokeStyle = G.target.c; g.lineWidth = 3 * dpr; g.globalAlpha = .5;
+    g.beginPath(); g.arc(X(G.target.x), Y(G.target.y), r * 1.25 * pulse, 0, 7); g.stroke(); g.globalAlpha = 1;
+  }
+  G.fx = G.fx.filter(f => now - f.t < 450);
+  for (const f of G.fx) {
+    const k = (now - f.t) / 450;
+    g.strokeStyle = f.c; g.globalAlpha = 1 - k; g.lineWidth = 5 * dpr;
+    g.beginPath(); g.arc(X(f.x), Y(f.y), S.targetR * sc * (1 + k * 1.6), 0, 7); g.stroke();
+  }
+  g.globalAlpha = 1;
+
+  // Puck und Spur
+  if (T.trail.length > 1) {
+    g.strokeStyle = '#8a99a8'; g.lineWidth = 3 * dpr; g.lineCap = 'round'; g.beginPath();
+    T.trail.forEach((p, i) => i ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(p.x), Y(p.y)));
+    g.stroke();
+  }
+  if (T.p) {
+    const coast = now - T.lastMeas > 60;
+    g.beginPath(); g.arc(X(T.p[0]), Y(T.p[1]), S.puckD / 2 * sc, 0, 7);
+    if (coast) { g.strokeStyle = '#111'; g.lineWidth = 2 * dpr; g.stroke(); } else { g.fillStyle = '#111'; g.fill(); }
+  }
+
+  // Runde zu Ende?
+  if (G.mode === 'round' && now >= G.tEnd) stopGame(true);
+
+  // Anzeige oben
+  const el = G.mode === 'idle' ? 0 : now - G.t0;
+  const rate = el > 3000 ? (G.score / (el / 60000)).toFixed(0) : '–';
+  const timeTxt = G.mode === 'round' ? Math.max(0, (G.tEnd - now) / 1000).toFixed(1) : G.mode === 'endless' ? (el / 1000).toFixed(0) : '–';
+  const cols = [['Treffer', String(G.score)], [G.mode === 'round' ? 'Restzeit (s)' : 'Zeit (s)', timeTxt], ['Treffer/Min', rate], ['Rekord', String(G.best)]];
+  const lp = camOn && S.pip ? 156 * dpr : 0;   // Platz fürs Kamerabild links oben
+  const cw = Math.min((W - lp) / cols.length, 220 * dpr), cx0 = lp + (W - lp - cw * cols.length) / 2;
+  cols.forEach(([l, v], i) => {
+    const cx = cx0 + cw * (i + .5);
+    g.fillStyle = '#ffffff'; g.font = `700 ${40 * dpr}px -apple-system,sans-serif`; g.textAlign = 'center';
+    g.fillText(v, cx, 46 * dpr);
+    g.fillStyle = '#8da2b5'; g.font = `${13 * dpr}px -apple-system,sans-serif`;
+    g.fillText(l, cx, 68 * dpr);
+  });
+
+  // Hinweise auf dem Board
+  let msg = '';
+  if (G.mode === 'idle') msg = G.result ? G.result : (sim ? 'Touch-Puck: Finger über das Board ziehen. Dann „Runde starten“.' : 'Puck aufs Board legen, dann „Runde starten“.');
+  if (camOn && !sim && P.learn > 0) msg = 'Lerne leeren Hintergrund … Board frei lassen';
+  if (camOn && !sim && !P.ready) msg = 'Noch nicht kalibriert: Tab „Kalibrieren“ öffnen.';
+  if (!camOn && !sim) msg = 'Keine Kamera aktiv. Touch-Puck oben rechts einschalten.';
+  if (msg) {
+    g.font = `600 ${18 * dpr}px -apple-system,sans-serif`;
+    const tw = g.measureText(msg).width + 32 * dpr;
+    g.fillStyle = 'rgba(15,23,32,.82)'; g.beginPath(); g.roundRect(ox + bw / 2 - tw / 2, oy + bh / 2 - 24 * dpr, tw, 48 * dpr, 12 * dpr); g.fill();
+    g.fillStyle = '#fff'; g.fillText(msg, ox + bw / 2, oy + bh / 2 + 6 * dpr);
+  }
+}
+
+function drawVideoWithOverlay(g, r, mask) {
+  if (video.videoWidth) g.drawImage(video, r.x, r.y, r.w, r.h);
+  if (mask && P.ready && P.mimg) {
+    const im = P.mimg.data, fg = P.fg, idx = P.idx;
+    im.fill(0);
+    for (let k = 0; k < idx.length; k++) {
+      const i = idx[k], j = i << 2;
+      if (fg[i]) { im[j] = 255; im[j + 1] = 40; im[j + 2] = 60; im[j + 3] = 190; }
+      else { im[j] = 40; im[j + 1] = 160; im[j + 2] = 255; im[j + 3] = 28; }
+    }
+    P.mcv.getContext('2d').putImageData(P.mimg, 0, 0);
+    g.imageSmoothingEnabled = false; g.drawImage(P.mcv, r.x, r.y, r.w, r.h); g.imageSmoothingEnabled = true;
+  }
+  const pts = corners || [];
+  if (pts.length === 4) {
+    g.strokeStyle = '#ffd43b'; g.lineWidth = 2; g.beginPath();
+    pts.forEach((p, i) => i ? g.lineTo(r.x + p[0] * r.w, r.y + p[1] * r.h) : g.moveTo(r.x + p[0] * r.w, r.y + p[1] * r.h));
+    g.closePath(); g.stroke();
+  }
+  if (T.p && P.Hinv) {
+    const q = applyH(P.Hinv, T.p[0], T.p[1]);
+    g.strokeStyle = '#2ec27e'; g.lineWidth = 3; g.beginPath(); g.arc(r.x + q[0] * r.w, r.y + q[1] * r.h, 12, 0, 7); g.stroke();
+  }
+}
+function drawPip() {
+  const cv = $('#pip'), g = cv.getContext('2d'); fit(cv);
+  g.fillStyle = '#000'; g.fillRect(0, 0, cv.width, cv.height);
+  drawVideoWithOverlay(g, videoRect(cv.width, cv.height), false);
+}
+function drawDbg(now) {
+  const cv = $('#dbg'), g = cv.getContext('2d'), dpr = fit(cv), W = cv.width, H = cv.height;
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const r = videoRect(W, H, 0, 70 * dpr);
+  drawVideoWithOverlay(g, r, showMask);
+  if (P.ready) {
+    g.font = `${12 * dpr}px ui-monospace,Menlo,monospace`; g.textAlign = 'left';
+    for (const b of P.blobs) {
+      if (b.c < 4) continue;
+      const x = r.x + b.px0 / P.w * r.w, y = r.y + b.py0 / P.h * r.h;
+      const w = (b.px1 - b.px0 + 1) / P.w * r.w, h = (b.py1 - b.py0 + 1) / P.h * r.h;
+      g.strokeStyle = b.sel ? '#2ec27e' : b.ok ? '#9fd3ff' : '#ff922b'; g.lineWidth = (b.sel ? 3 : 1.5) * dpr;
+      g.strokeRect(x, y, w, h);
+      g.fillStyle = g.strokeStyle;
+      g.fillText(b.size.toFixed(1) + 'cm' + (b.why ? ' ' + b.why : ''), x, y - 4 * dpr);
+    }
+  }
+  const s = stream && stream.getVideoTracks()[0] ? stream.getVideoTracks()[0].getSettings() : {};
+  const sp = T.p ? Math.hypot(T.v[0], T.v[1]) / 100 : 0;
+  $('#dbgInfo').textContent = [
+    'Kamera   ' + (camOn ? `${s.width || video.videoWidth}×${s.height || video.videoHeight} @ ${s.frameRate ? Math.round(s.frameRate) : '?'} fps (gemeldet)` : 'aus'),
+    'Bilder   ' + P.fps.toFixed(0) + ' fps tatsächlich verarbeitet',
+    'Analyse  ' + (P.ready ? `${P.w}×${P.h} px, ${P.ms.toFixed(1)} ms/Bild` : 'nicht kalibriert'),
+    'Hellig.  ' + P.mean.toFixed(0) + '  Ausgleich ×' + P.gain.toFixed(2) + (P.learn > 0 ? '  (lerne Hintergrund)' : ''),
+    'Blobs    ' + P.blobs.filter(b => b.c >= 4).length + '  davon passend ' + P.blobs.filter(b => b.ok).length,
+    'Puck     ' + (T.p ? `x ${T.p[0].toFixed(1)}  y ${T.p[1].toFixed(1)} cm   ${sp.toFixed(2)} m/s` : 'nicht gefunden')
+  ].join('\n');
+}
+const CORNER_NAMES = ['hinten links', 'hinten rechts', 'vorne rechts', 'vorne links'];
+let calRect = null, drag = -1;
+function drawCal() {
+  const cv = $('#cal'), g = cv.getContext('2d'), dpr = fit(cv), W = cv.width, H = cv.height;
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const r = calRect = videoRect(W, H, 70 * dpr, 70 * dpr);
+  r.dpr = dpr;
+  if (video.videoWidth) g.drawImage(video, r.x, r.y, r.w, r.h);
+  else { g.fillStyle = '#8da2b5'; g.font = `${16 * dpr}px -apple-system,sans-serif`; g.textAlign = 'center'; g.fillText('Kein Kamerabild', W / 2, H / 2); }
+  if (calPts.length > 1) {
+    g.strokeStyle = '#ffd43b'; g.lineWidth = 2 * dpr; g.beginPath();
+    calPts.forEach((p, i) => i ? g.lineTo(r.x + p[0] * r.w, r.y + p[1] * r.h) : g.moveTo(r.x + p[0] * r.w, r.y + p[1] * r.h));
+    if (calPts.length === 4) g.closePath();
+    g.stroke();
+  }
+  calPts.forEach((p, i) => {
+    const x = r.x + p[0] * r.w, y = r.y + p[1] * r.h;
+    g.fillStyle = 'rgba(255,212,59,.35)'; g.beginPath(); g.arc(x, y, 22 * dpr, 0, 7); g.fill();
+    g.strokeStyle = '#ffd43b'; g.lineWidth = 2 * dpr; g.beginPath(); g.moveTo(x - 10 * dpr, y); g.lineTo(x + 10 * dpr, y); g.moveTo(x, y - 10 * dpr); g.lineTo(x, y + 10 * dpr); g.stroke();
+    const right = x > W * .7;
+    g.fillStyle = '#fff'; g.font = `700 ${14 * dpr}px -apple-system,sans-serif`; g.textAlign = right ? 'right' : 'left';
+    g.fillText((i + 1) + ' ' + CORNER_NAMES[i], x + (right ? -26 : 26) * dpr, y + (right ? -26 : 5) * dpr);
+  });
+  const nxt = calPts.length;
+  $('#calHint').innerHTML = !camOn ? 'Kamera ist aus. Starte die Kamera, um zu kalibrieren.'
+    : nxt < 4 ? `Tippe die Board-Ecken an. Als Nächstes: <b>${nxt + 1} · ${CORNER_NAMES[nxt]}</b>. Links/rechts und vorne/hinten aus Sicht des Spielers. Das Kamerabild ist nicht gespiegelt.`
+    : 'Alle 4 Ecken gesetzt. Zum Feinjustieren Ecken ziehen. ' + (P.learn > 0 ? '<b>Lerne Hintergrund, Board frei lassen …</b>' : 'Fertig: weiter zum Spiel.');
+}
+
+// ---------- Kalibrieren: Antippen und Ziehen ----------
+function toNorm(e) {
+  const cv = $('#cal'), b = cv.getBoundingClientRect(), r = calRect;
+  const x = (e.clientX - b.left) * r.dpr, y = (e.clientY - b.top) * r.dpr;
+  return [Math.min(1, Math.max(0, (x - r.x) / r.w)), Math.min(1, Math.max(0, (y - r.y) / r.h)), x, y];
+}
+$('#cal').addEventListener('pointerdown', e => {
+  if (!calRect || !video.videoWidth) return;
+  const [nx, ny, x, y] = toNorm(e), r = calRect;
+  let bi = -1, bd = 44 * r.dpr;
+  calPts.forEach((p, i) => { const d = Math.hypot(r.x + p[0] * r.w - x, r.y + p[1] * r.h - y); if (d < bd) { bd = d; bi = i; } });
+  if (bi >= 0) drag = bi;
+  else if (calPts.length < 4) { calPts.push([nx, ny]); drag = calPts.length - 1; }
+  e.target.setPointerCapture(e.pointerId);
+});
+$('#cal').addEventListener('pointermove', e => { if (drag >= 0) { const [nx, ny] = toNorm(e); calPts[drag] = [nx, ny]; } });
+const endDrag = () => {
+  if (drag < 0) return;
+  drag = -1;
+  if (calPts.length === 4) { corners = calPts.map(p => p.slice()); store.set('corners', corners); setupProc(); }
+};
+$('#cal').addEventListener('pointerup', endDrag);
+$('#cal').addEventListener('pointercancel', endDrag);
+
+// ---------- Touch-Puck ----------
+let simDown = false;
+function simAt(e) {
+  if (!BV) return;
+  const b = $('#board').getBoundingClientRect();
+  const x = ((e.clientX - b.left) * BV.dpr - BV.ox) / BV.sc, y = ((e.clientY - b.top) * BV.dpr - BV.oy) / BV.sc;
+  if (x < 0 || y < 0 || x > S.boardW || y > S.boardH) return;
+  track([x, y], performance.now());
+}
+$('#board').addEventListener('pointerdown', e => { if (!sim) return; simDown = true; e.target.setPointerCapture(e.pointerId); simAt(e); });
+$('#board').addEventListener('pointermove', e => { if (sim && simDown) simAt(e); });
+$('#board').addEventListener('pointerup', () => { simDown = false; });
+$('#board').addEventListener('pointercancel', () => { simDown = false; });
+function setSim(on) {
+  sim = on;
+  $('#bSim').textContent = 'Touch-Puck: ' + (on ? 'an' : 'aus');
+  $('#bSim').classList.toggle('on', on);
+  T.p = null; T.trail = []; G.last = null;
+}
+
+// ---------- Kamera ----------
+async function startCam() {
+  $('#camErr').hidden = true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Dieser Browser gibt hier keinen Kamerazugriff. Meist fehlt HTTPS.');
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+    video: { facingMode: { ideal: S.cam }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+  video.srcObject = stream;
+  await video.play();
+  const tr = stream.getVideoTracks()[0];
+  try {   // Belichtung/Weissabgleich festhalten, wo der Browser es zulässt
+    const caps = tr.getCapabilities ? tr.getCapabilities() : {};
+    const adv = {};
+    if (caps.exposureMode && caps.exposureMode.includes('manual')) adv.exposureMode = 'manual';
+    if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('manual')) adv.whiteBalanceMode = 'manual';
+    if (Object.keys(adv).length) setTimeout(() => tr.applyConstraints({ advanced: [adv] }).catch(() => {}), 1500);
+  } catch (e) {}
+  camOn = true;
+  setSim(false);
+}
+video.addEventListener('loadedmetadata', () => setupProc());
+video.addEventListener('resize', () => setupProc());
+
+function frameLoop() {
+  const onFrame = t => {
+    P.frames++;
+    if (t - P.fpsT > 1000) { P.fps = P.frames * 1000 / (t - P.fpsT); P.frames = 0; P.fpsT = t; }
+    if (camOn && !sim) processFrame(t);
+  };
+  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+    const cb = () => { onFrame(performance.now()); video.requestVideoFrameCallback(cb); };
+    video.requestVideoFrameCallback(cb);
+  } else {
+    let last = -1;
+    const f = () => { if (video.currentTime !== last) { last = video.currentTime; onFrame(performance.now()); } requestAnimationFrame(f); };
+    f();
+  }
+}
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && document.visibilityState === 'visible') wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+// ---------- Oberfläche ----------
+function setView(v) {
+  view = v;
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
+}
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => setView(b.dataset.v)));
+function unlockAudio() { try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {} }
+
+$('#bCam').addEventListener('click', async () => {
+  unlockAudio(); keepAwake();
+  try {
+    await startCam();
+    $('#start').hidden = true;
+    setView(corners ? 'game' : 'cal');
+  } catch (e) {
+    const m = e && e.name === 'NotAllowedError' ? 'Kamerazugriff wurde verweigert. In Safari: aA-Menü → Website-Einstellungen → Kamera erlauben.'
+      : e && e.name === 'NotFoundError' ? 'Keine Kamera gefunden.' : (e && e.message) || String(e);
+    $('#camErr').textContent = m; $('#camErr').hidden = false;
+  }
+});
+$('#bNoCam').addEventListener('click', () => { unlockAudio(); keepAwake(); $('#start').hidden = true; setSim(true); setView('game'); });
+if (!window.isSecureContext) $('#secWarn').hidden = false;
+
+$('#bSim').addEventListener('click', () => setSim(!sim));
+$('#bReset').addEventListener('click', () => { calPts = []; corners = null; store.set('corners', null); P.ready = false; });
+$('#bToGame').addEventListener('click', () => setView('game'));
+['#bLearn1', '#bLearn2', '#bLearn3'].forEach(id => $(id).addEventListener('click', learnBackground));
+$('#bRound').addEventListener('click', () => { unlockAudio(); startGame('round'); });
+$('#bEndless').addEventListener('click', () => { unlockAudio(); startGame('endless'); });
+$('#bStop').addEventListener('click', () => stopGame(true));
+$('#bPip').addEventListener('click', () => { S.pip = !S.pip; store.set('settings', S); syncPip(); });
+$('#bMask').addEventListener('click', () => { showMask = !showMask; $('#bMask').classList.toggle('on', showMask); });
+function syncPip() { $('#pip').style.display = S.pip && camOn ? 'block' : 'none'; $('#bPip').classList.toggle('on', S.pip); }
+$('#bFull').addEventListener('click', () => {
+  const d = document, el = d.documentElement;
+  try {
+    if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+    else { const r = (el.requestFullscreen || el.webkitRequestFullscreen); if (r) { const p = r.call(el); if (p && p.catch) p.catch(() => {}); } }
+  } catch (e) {}
+});
+
+// Einstellungen
+const FIELDS = [['sW', 'boardW'], ['sH', 'boardH'], ['sR', 'targetR'], ['sRound', 'roundSec'], ['sSens', 'sens'], ['sMin', 'minD'], ['sMax', 'maxD'], ['sInset', 'inset'], ['sProc', 'procW'], ['sCam', 'cam']];
+function fillSettings(src) { FIELDS.forEach(([id, k]) => { $('#' + id).value = src[k]; }); }
+$('#bSet').addEventListener('click', () => { fillSettings(S); $('#settings').hidden = false; });
+$('#bCancel').addEventListener('click', () => { $('#settings').hidden = true; });
+$('#bDefaults').addEventListener('click', () => fillSettings(DEF));
+$('#bSave').addEventListener('click', async () => {
+  const oldCam = S.cam;
+  FIELDS.forEach(([id, k]) => {
+    const v = $('#' + id).value;
+    if (k === 'cam') S[k] = v;
+    else { const n = parseFloat(v); if (isFinite(n) && n > 0) S[k] = n; }
+  });
+  if (S.minD >= S.maxD) S.maxD = S.minD + 2;
+  store.set('settings', S);
+  $('#settings').hidden = true;
+  stopGame(false);
+  if (camOn && S.cam !== oldCam) {
+    try { await startCam(); } catch (e) {}
+    calPts = []; corners = null; store.set('corners', null); setView('cal');
+  }
+  setupProc();
+});
+
+function render() {
+  const now = performance.now();
+  syncPip();
+  if (sim) track(null, now);
+  if (view === 'game') { drawGame(now); if (camOn && S.pip) drawPip(); }
+  else if (view === 'cal') drawCal();
+  else drawDbg(now);
+  requestAnimationFrame(render);
+}
+frameLoop();
+render();
+
+// Für automatische Tests
+window.__pb = { S, P, T, G, setCorners(c) { corners = c; calPts = c.map(p => p.slice()); store.set('corners', c); setupProc(); }, startGame, setView };
+})();
+</script>
+</body>
+</html>
