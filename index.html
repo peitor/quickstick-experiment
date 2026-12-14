@@ -41,6 +41,18 @@ main{flex:1;position:relative;touch-action:none}
 .grid label{color:#c6d3df;font-size:15px}
 .grid input,.grid select{background:#0f1720;border:1px solid #2c3e50;border-radius:8px;padding:8px;min-height:44px;font-size:16px;width:100%}
 .small{font-size:13px;color:var(--mute)}
+#remote{margin-top:16px;border-top:1px solid #2c3e50;padding-top:12px}
+#qr{background:#fff;border-radius:10px;padding:10px;width:max-content;margin:10px 0}
+#qr svg,#qr img{display:block;width:200px;height:200px}
+#rUrl{word-break:break-all;font:14px ui-monospace,Menlo,monospace;color:#9fd3ff}
+body.sender header,body.sender main,body.sender #start,body.sender #settings{display:none!important}
+#sender{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
+#sender[hidden]{display:none}
+#sVideo{flex:1;width:100%;min-height:0;object-fit:contain;background:#000}
+#sBar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;padding-bottom:max(10px,env(safe-area-inset-bottom));background:var(--panel)}
+#sStatus{flex:1 1 100%;font-size:15px}
+#sDim{position:fixed;inset:0;background:#000;color:#333;display:flex;align-items:center;justify-content:center;font-size:14px;z-index:20}
+#sDim[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -102,9 +114,17 @@ main{flex:1;position:relative;touch-action:none}
     <div id="camErr" class="err" hidden></div>
     <div class="row">
       <button class="primary" id="bCam">Kamera starten</button>
+      <button id="bRemote">iPhone als Kamera</button>
       <button id="bNoCam">Ohne Kamera testen</button>
     </div>
     <p class="small">Tipp: Board leer räumen, bevor die Kamera startet. Die Seite lernt zuerst den leeren Hintergrund.</p>
+    <div id="remote" hidden>
+      <p>Diesen QR-Code mit der iPhone-Kamera scannen oder die Adresse auf dem iPhone in Safari öffnen. Beide Geräte im selben WLAN.</p>
+      <div id="qr"></div>
+      <p id="rUrl"></p>
+      <p id="rStatus" class="small"></p>
+      <div class="row"><button id="bNewCode">Neuer Code</button></div>
+    </div>
   </div>
 </div>
 
@@ -136,6 +156,17 @@ main{flex:1;position:relative;touch-action:none}
 
 <video id="video" playsinline muted autoplay style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></video>
 
+<div id="sender" hidden>
+  <video id="sVideo" playsinline muted autoplay></video>
+  <div id="sBar">
+    <div id="sStatus">iPhone-Kamera für das Puck Board.</div>
+    <button class="primary" id="sStart">Kamera senden</button>
+    <button id="sFlip">Kamera wechseln</button>
+    <button id="sDimBtn">Bildschirm abdunkeln</button>
+  </div>
+  <div id="sDim" hidden>Sendet weiter · Tippen zum Aufwecken</div>
+</div>
+
 <script>
 (() => {
 'use strict';
@@ -144,6 +175,103 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('pb.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('pb.' + k, JSON.stringify(v)); } catch (e) {} }
 };
+
+// ---------- Fernkamera (iPhone sendet Video ans iPad per WebRTC) ----------
+const PEER_JS = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+const QR_JS = 'https://unpkg.com/qrcode-generator@1.4.4/qrcode.js';
+const PEER_PREFIX = 'quickstick-pb-';
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    if (document.querySelector(`script[src="${src}"]`)) return ok();
+    const s = document.createElement('script');
+    s.src = src; s.onload = () => ok(); s.onerror = () => fail(new Error('Konnte ' + src + ' nicht laden (Internet?)'));
+    document.head.appendChild(s);
+  });
+}
+function tunePc(pc, sending) {   // möglichst wenig Verzögerung, Bildrate vor Auflösung
+  try {
+    if (sending) pc.getSenders().forEach(s => {
+      if (!s.track || s.track.kind !== 'video') return;
+      const p = s.getParameters();
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = 8000000; p.encodings[0].maxFramerate = 60;
+      p.degradationPreference = 'maintain-framerate';
+      s.setParameters(p).catch(() => {});
+    });
+    else pc.getReceivers().forEach(r => { try { r.jitterBufferTarget = 0; } catch (e) {} try { r.playoutDelayHint = 0; } catch (e) {} });
+  } catch (e) {}
+}
+
+const REMOTE_CODE = new URLSearchParams(location.search).get('cam');
+if (REMOTE_CODE) { runSender(REMOTE_CODE.toUpperCase()); return; }
+
+function runSender(code) {
+  document.body.classList.add('sender');
+  $('#sender').hidden = false;
+  const sv = $('#sVideo'), say = t => { $('#sStatus').textContent = t; };
+  let facing = store.get('senderFacing', 'environment'), stream = null, peer = null, call = null, retry = null, wake = null;
+  say(`Code ${code}. Halterung ausrichten, Bildschirmdrehung sperren, dann „Kamera senden“ tippen.`);
+
+  async function getCam() {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = s; sv.srcObject = s; await sv.play().catch(() => {});
+    return s;
+  }
+  function later(ms) { clearTimeout(retry); retry = setTimeout(dial, ms); }
+  function dial() {
+    if (!peer || peer.destroyed || !stream) return;
+    if (peer.disconnected) { peer.reconnect(); return; }
+    if (call) { try { call.close(); } catch (e) {} }
+    say(`Verbinde mit iPad (Code ${code}) …`);
+    const c = call = peer.call(PEER_PREFIX + code, stream);
+    if (!c) { later(2000); return; }
+    const pc = c.peerConnection;
+    pc.addEventListener('connectionstatechange', () => {
+      if (c !== call) return;
+      const st = pc.connectionState;
+      if (st === 'connected') { tunePc(pc, true); const s = stream.getVideoTracks()[0].getSettings(); say(`✓ Verbunden. Sende ${s.width}×${s.height} @ ${Math.round(s.frameRate || 0)} fps. iPhone nicht sperren.`); }
+      else if (st === 'failed' || st === 'closed' || st === 'disconnected') { say('Verbindung verloren, versuche erneut …'); later(1500); }
+    });
+    c.on('close', () => { if (c === call) later(1500); });
+  }
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator && document.visibilityState === 'visible') wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => { keepAwake(); if (document.visibilityState === 'visible' && call && call.peerConnection && call.peerConnection.connectionState !== 'connected') later(300); });
+
+  $('#sStart').addEventListener('click', async () => {
+    keepAwake();
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Kein Kamerazugriff. Die Seite muss über HTTPS laufen.');
+      await getCam();
+      await loadScript(PEER_JS);
+      $('#sStart').hidden = true;
+      if (peer) { dial(); return; }
+      peer = new Peer();
+      peer.on('open', () => { if (!call || call.peerConnection.connectionState !== 'connected') dial(); });
+      peer.on('disconnected', () => setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1000));
+      peer.on('error', e => {
+        if (e.type === 'peer-unavailable') { say(`iPad mit Code ${code} nicht gefunden. Auf dem iPad „iPhone als Kamera“ öffnen. Versuche weiter …`); later(2500); }
+        else say('Fehler: ' + (e.message || e.type));
+      });
+    } catch (e) {
+      say(e && e.name === 'NotAllowedError' ? 'Kamerazugriff verweigert. In Safari: aA-Menü → Website-Einstellungen → Kamera erlauben.' : (e && e.message) || String(e));
+    }
+  });
+  $('#sFlip').addEventListener('click', async () => {
+    facing = facing === 'environment' ? 'user' : 'environment'; store.set('senderFacing', facing);
+    if (!stream) return;
+    try {
+      await getCam();
+      const snd = call && call.peerConnection && call.peerConnection.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (snd) await snd.replaceTrack(stream.getVideoTracks()[0]); else dial();
+    } catch (e) { say('Kamerawechsel fehlgeschlagen: ' + (e.message || e)); }
+  });
+  $('#sDimBtn').addEventListener('click', () => { $('#sDim').hidden = false; });
+  $('#sDim').addEventListener('click', () => { $('#sDim').hidden = true; });
+}
 const DEF = { boardW: 120, boardH: 80, targetR: 7, puckD: 7.6, sens: 0.6, minD: 4, maxD: 15, inset: 2, procW: 400, cam: 'user', roundSec: 60, pip: true };
 const S = Object.assign({}, DEF, store.get('settings', {}));
 let corners = store.get('corners', null);       // 4 x [nx, ny], normalized video coords
@@ -487,7 +615,7 @@ function drawGame(now) {
   if (G.mode === 'idle') msg = G.result ? G.result : (sim ? 'Touch-Puck: Finger über das Board ziehen. Dann „Runde starten“.' : 'Puck aufs Board legen, dann „Runde starten“.');
   if (camOn && !sim && P.learn > 0) msg = 'Lerne leeren Hintergrund … Board frei lassen';
   if (camOn && !sim && !P.ready) msg = 'Noch nicht kalibriert: Tab „Kalibrieren“ öffnen.';
-  if (!camOn && !sim) msg = 'Keine Kamera aktiv. Touch-Puck oben rechts einschalten.';
+  if (!camOn && !sim) msg = remote ? 'iPhone-Kamera getrennt. Warte auf Verbindung … (Seite auf dem iPhone offen lassen)' : 'Keine Kamera aktiv. Touch-Puck oben rechts einschalten.';
   if (msg) {
     g.font = `600 ${18 * dpr}px -apple-system,sans-serif`;
     const tw = g.measureText(msg).width + 32 * dpr;
@@ -545,7 +673,7 @@ function drawDbg(now) {
   const s = stream && stream.getVideoTracks()[0] ? stream.getVideoTracks()[0].getSettings() : {};
   const sp = T.p ? Math.hypot(T.v[0], T.v[1]) / 100 : 0;
   $('#dbgInfo').textContent = [
-    'Kamera   ' + (camOn ? `${s.width || video.videoWidth}×${s.height || video.videoHeight} @ ${s.frameRate ? Math.round(s.frameRate) : '?'} fps (gemeldet)` : 'aus'),
+    'Kamera   ' + (remote ? '(iPhone) ' : '') + (camOn ? `${s.width || video.videoWidth}×${s.height || video.videoHeight} @ ${s.frameRate ? Math.round(s.frameRate) : '?'} fps (gemeldet)` : 'aus'),
     'Bilder   ' + P.fps.toFixed(0) + ' fps tatsächlich verarbeitet',
     'Analyse  ' + (P.ready ? `${P.w}×${P.h} px, ${P.ms.toFixed(1)} ms/Bild` : 'nicht kalibriert'),
     'Hellig.  ' + P.mean.toFixed(0) + '  Ausgleich ×' + P.gain.toFixed(2) + (P.learn > 0 ? '  (lerne Hintergrund)' : ''),
@@ -647,7 +775,62 @@ async function startCam() {
   setSim(false);
 }
 video.addEventListener('loadedmetadata', () => setupProc());
-video.addEventListener('resize', () => setupProc());
+// WebRTC passt die Auflösung manchmal an; bei gleichem Seitenverhältnis bleibt alles gültig
+video.addEventListener('resize', () => {
+  if (P.ready && video.videoHeight && Math.abs(video.videoWidth / video.videoHeight - P.w / P.h) < .02) return;
+  setupProc();
+});
+
+// ---------- Fernkamera empfangen (iPad) ----------
+let remote = false, rPeer = null, rCall = null, rState = '';
+function newCode() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let c = ''; for (let i = 0; i < 6; i++) c += A[Math.floor(Math.random() * A.length)];
+  store.set('rcode', c); return c;
+}
+async function startRemote(fresh) {
+  const rs = t => { $('#rStatus').textContent = t; };
+  $('#remote').hidden = false;
+  const code = (!fresh && store.get('rcode', null)) || newCode();
+  const url = location.origin + location.pathname + '?cam=' + code;
+  $('#rUrl').textContent = url;
+  rs('Lade …');
+  try {
+    await Promise.all([loadScript(PEER_JS), loadScript(QR_JS)]);
+  } catch (e) { rs(e.message); return; }
+  const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+  $('#qr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  if (!/^https:/.test(location.protocol)) rs('Achtung: Die Seite läuft nicht über HTTPS. Das iPhone darf die Kamera dann nicht benutzen.');
+  if (rPeer) { rPeer.destroy(); rPeer = null; }
+  if (stream && !remote) { stream.getTracks().forEach(t => t.stop()); stream = null; camOn = false; }
+  remote = true; rState = 'wait';
+  const p = rPeer = new Peer(PEER_PREFIX + code);
+  p.on('open', () => { if (rState !== 'on') rs(`Bereit. Warte auf das iPhone (Code ${code}) …`); });
+  p.on('disconnected', () => setTimeout(() => { if (!p.destroyed) p.reconnect(); }, 1000));
+  p.on('error', e => {
+    if (e.type === 'unavailable-id') rs('Dieser Code ist gerade belegt (anderer Tab offen?). „Neuer Code“ tippen.');
+    else if (rState !== 'on') rs('Fehler: ' + (e.message || e.type));
+  });
+  p.on('call', c => {
+    if (rCall && rCall !== c) { try { rCall.close(); } catch (e) {} }
+    rCall = c;
+    c.answer();
+    c.on('stream', s => {
+      if (c !== rCall) return;
+      tunePc(c.peerConnection, false);
+      stream = s; video.srcObject = s; video.play().catch(() => {});
+      camOn = true; rState = 'on'; setSim(false);
+      $('#start').hidden = true;
+      setView(corners ? 'game' : 'cal');
+    });
+    c.peerConnection.addEventListener('connectionstatechange', () => {
+      if (c !== rCall) return;
+      const st = c.peerConnection.connectionState;
+      if (st === 'connected' && rState === 'lost' && stream) { camOn = true; rState = 'on'; }
+      else if (st === 'failed' || st === 'closed' || st === 'disconnected') { camOn = false; rState = 'lost'; P.blobs = []; track(null, performance.now() + 1000); }
+    });
+  });
+}
 
 function frameLoop() {
   const onFrame = t => {
@@ -690,6 +873,8 @@ $('#bCam').addEventListener('click', async () => {
     $('#camErr').textContent = m; $('#camErr').hidden = false;
   }
 });
+$('#bRemote').addEventListener('click', () => { unlockAudio(); keepAwake(); startRemote(false); });
+$('#bNewCode').addEventListener('click', () => startRemote(true));
 $('#bNoCam').addEventListener('click', () => { unlockAudio(); keepAwake(); $('#start').hidden = true; setSim(true); setView('game'); });
 if (!window.isSecureContext) $('#secWarn').hidden = false;
 
@@ -728,7 +913,7 @@ $('#bSave').addEventListener('click', async () => {
   store.set('settings', S);
   $('#settings').hidden = true;
   stopGame(false);
-  if (camOn && S.cam !== oldCam) {
+  if (camOn && !remote && S.cam !== oldCam) {
     try { await startCam(); } catch (e) {}
     calPts = []; corners = null; store.set('corners', null); setView('cal');
   }
